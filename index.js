@@ -15,6 +15,7 @@ const io = new Server(server, {
 });
 
 // Store room states
+// Structure: { white: string | null, black: string | null, fen: string }
 const rooms = new Map();
 
 io.on('connection', (socket) => {
@@ -23,8 +24,9 @@ io.on('connection', (socket) => {
     socket.on('create_room', () => {
         const roomId = Math.random().toString(36).substring(2, 8).toUpperCase();
         rooms.set(roomId, {
-            players: [socket.id],
-            game: null // Could store fen here if we wanted server-side validation
+            white: socket.id,
+            black: null,
+            fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1' // Start FEN
         });
         socket.join(roomId);
         socket.emit('room_created', roomId);
@@ -32,20 +34,34 @@ io.on('connection', (socket) => {
     });
 
     socket.on('join_room', (roomId) => {
-        console.log(`[SERVER] Join request from ${socket.id} for room ${roomId}`);
-        console.log(`[SERVER] Existing rooms:`, Array.from(rooms.keys()));
         const room = rooms.get(roomId);
         if (room) {
-            if (room.players.length < 2) {
-                room.players.push(socket.id);
+            // Try to assign a color slot if available
+            let assignedColor = null;
+            
+            if (!room.white) {
+                room.white = socket.id;
+                assignedColor = 'w';
+            } else if (!room.black) {
+                room.black = socket.id;
+                assignedColor = 'b';
+            }
+
+            if (assignedColor) {
                 socket.join(roomId);
-                // Notify both players to start
-                io.to(roomId).emit('game_start', {
-                    white: room.players[0],
-                    black: room.players[1]
-                });
-                console.log(`User ${socket.id} joined room ${roomId}`);
+                console.log(`User ${socket.id} joined room ${roomId} as ${assignedColor}`);
+                
+                // If the room is now full (or has both players), notify everyone
+                // We send the current FEN so re-joiners get the latest state
+                if (room.white && room.black) {
+                     io.to(roomId).emit('game_start', {
+                        white: room.white,
+                        black: room.black,
+                        fen: room.fen
+                     });
+                }
             } else {
+                // Room is full
                 socket.emit('error', 'Room is full');
             }
         } else {
@@ -54,14 +70,26 @@ io.on('connection', (socket) => {
     });
 
     socket.on('move', ({ roomId, move, fen }) => {
-        // Broadcast move to other player in the room
-        socket.to(roomId).emit('move_received', { move, fen });
+        const room = rooms.get(roomId);
+        if (room) {
+            room.fen = fen; // Update server state
+            // Broadcast move to other player in the room
+            socket.to(roomId).emit('move_received', { move, fen });
+        }
     });
 
     socket.on('disconnect', () => {
         console.log('User disconnected:', socket.id);
-        // logic to handle player leaving a room could go here
-        // For simplicity, we might just leave the room open or notify opp
+        // Clean up player from room but keep room/game alive for reconnection
+        rooms.forEach((room, roomId) => {
+            if (room.white === socket.id) {
+                room.white = null;
+            } else if (room.black === socket.id) {
+                room.black = null;
+            }
+            // Optional: If both empty, set a timeout to delete room?
+            // For now, we leave it in memory (will be wiped if server restarts)
+        });
     });
 });
 
